@@ -1,6 +1,9 @@
 name: build
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
@@ -8,48 +11,148 @@ on:
       - '*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: build-workflow
-  cancel-in-progress: false
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY_IMAGE: saltydk/svm
+  GOVULNCHECK_VERSION: v1.11.0
 
 jobs:
-  docker:
+  go-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then
+            echo "Files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Run tests with race detector
+        run: go test -race ./...
+
+      - name: Check Go vulnerabilities
+        run: go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...
+
+      - name: Check workflows
+        uses: docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+  docker-test:
+    needs: go-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Login to DockerHub
-        uses: docker/login-action@v3
+      - name: Build candidate image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: local/svm:test
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=svm-amd64
+          cache-to: type=gha,scope=svm-amd64,mode=max
+
+      - name: Smoke test candidate image
+        run: |
+          set -euo pipefail
+          cid=$(docker run -d --rm --read-only \
+            -e GITHUB_PATS=dummy-token \
+            -e API_USAGE_THRESHOLD=50 \
+            -p 127.0.0.1::8000 \
+            local/svm:test)
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          port=$(docker inspect -f '{{(index (index .NetworkSettings.Ports "8000/tcp") 0).HostPort}}' "$cid")
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/healthz" | grep -q '"status":"healthy"'; then
+              curl -fsS "http://127.0.0.1:${port}/ping" | grep -q '"status":"ok"'
+              exit 0
+            fi
+            sleep 0.2
+          done
+          docker logs "$cid"
+          exit 1
+
+  docker:
+    needs: docker-test
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Resolve tags
         id: resolve_tags
+        env:
+          REF: ${{ github.ref }}
         run: |
           {
             echo "tags<<EOF"
-            if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
-              tag="${GITHUB_REF#refs/tags/}"
-              echo "saltydk/svm:${tag}"
-              echo "saltydk/svm:latest"
+            if [[ "$REF" == refs/tags/* ]]; then
+              tag="${REF#refs/tags/}"
+              echo "${REGISTRY_IMAGE}:${tag}"
+              echo "${REGISTRY_IMAGE}:latest"
             else
-              echo "saltydk/svm:dev"
+              echo "${REGISTRY_IMAGE}:dev"
             fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
       - name: Build and push
         id: docker_build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
+          context: .
           platforms: linux/amd64
           push: true
+          sbom: true
+          provenance: false
           tags: ${{ steps.resolve_tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=svm-amd64

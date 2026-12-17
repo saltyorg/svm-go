@@ -1,92 +1,184 @@
 {
-    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-    "extends": [
-        "config:recommended",
-        ":semanticCommits",
-        ":separateMajorReleases",
-        ":ignoreUnstable"
-    ],
-    "prConcurrentLimit": 0,
-    "prHourlyLimit": 0,
-    "ansible": {
-        "enabled": false
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    ":separateMajorReleases",
+    ":ignoreUnstable",
+    "helpers:pinGitHubActionDigestsToSemver"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "rebaseWhen": "conflicted",
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "minimumReleaseAge": "0 days",
+    "addLabels": [
+      "security",
+      "vulnerability"
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "Tidy Go module files and rewrite import paths on major updates to satisfy CI",
+      "matchManagers": [
+        "gomod"
+      ],
+      "postUpdateOptions": [
+        "gomodTidy",
+        "gomodUpdateImportPaths"
+      ]
     },
-    "labels": [
-        "dependencies"
-    ],
-    "packageRules": [
-        {
-            "description": "Major GitHub Actions updates",
-            "matchManagers": [
-                "github-actions"
-            ],
-            "matchUpdateTypes": [
-                "major"
-            ],
-            "labels": [
-                "dependencies",
-                "github-actions",
-                "major"
-            ]
-        },
-        {
-            "description": "GitHub Actions updates",
-            "matchManagers": [
-                "github-actions"
-            ],
-            "groupName": "github-actions",
-            "matchUpdateTypes": [
-                "minor",
-                "patch"
-            ],
-            "labels": [
-                "dependencies",
-                "github-actions"
-            ]
-        },
-        {
-            "description": "Go module updates",
-            "matchManagers": [
-                "gomod"
-            ],
-            "groupName": "go-modules",
-            "matchUpdateTypes": [
-                "minor",
-                "patch"
-            ],
-            "labels": [
-                "dependencies",
-                "go"
-            ]
-        },
-        {
-            "description": "Major Go module updates",
-            "matchManagers": [
-                "gomod"
-            ],
-            "matchUpdateTypes": [
-                "major"
-            ],
-            "labels": [
-                "dependencies",
-                "go",
-                "major"
-            ]
-        }
-    ],
-    "rebaseWhen": "conflicted",
-    "vulnerabilityAlerts": {
-        "enabled": true,
-        "addLabels": [
-            "security",
-            "vulnerability"
-        ]
+    {
+      "description": "Automerge non-major updates once CI tests, vet, govulncheck, and container smoke tests pass",
+      "matchUpdateTypes": [
+        "digest",
+        "pinDigest",
+        "patch",
+        "minor"
+      ],
+      "automerge": true,
+      "automergeType": "pr",
+      "automergeStrategy": "rebase",
+      "platformAutomerge": false,
+      "minimumReleaseAge": "3 days"
     },
-    "commitMessageAction": "Update",
-    "commitMessageTopic": "{{depName}}",
-    "commitMessageExtra": "to {{newVersion}}",
-    "prBodyTemplate": "{{{header}}}{{{table}}}{{{notes}}}{{{changelogs}}}{{{configDescription}}}{{{controls}}}{{{footer}}}",
-    "lockFileMaintenance": {
-        "enabled": true
+    {
+      "description": "Keep go.mod and the Dockerfile Go builder image in lockstep; CI installs the go.mod version",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "golang"
+      ],
+      "matchDepNames": [
+        "go"
+      ],
+      "rangeStrategy": "bump",
+      "groupName": "Go toolchain"
+    },
+    {
+      "description": "Group Dockerfile golang builder updates with go.mod so builds never diverge",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "golang"
+      ],
+      "matchUpdateTypes": [
+        "digest",
+        "patch",
+        "minor"
+      ],
+      "groupName": "Go toolchain"
+    },
+    {
+      "description": "Go patch releases carry stdlib security fixes enforced by govulncheck in CI, so skip the release age wait",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "golang"
+      ],
+      "matchDepNames": [
+        "go"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "minimumReleaseAge": "0 days"
+    },
+    {
+      "description": "Go builder patch image updates accompany Go stdlib security patches, so skip the release age wait",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "golang"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "minimumReleaseAge": "0 days"
+    },
+    {
+      "description": "Pin container images run as workflow steps (docker://) by digest, like third-party actions",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "pinDigests": true
+    },
+    {
+      "description": "Batch non-major CI tooling updates weekly; majors stay separate manual PRs",
+      "matchPackageNames": [
+        "golang.org/x/vuln",
+        "rhysd/actionlint",
+        "renovate"
+      ],
+      "matchUpdateTypes": [
+        "digest",
+        "pinDigest",
+        "patch",
+        "minor"
+      ],
+      "groupName": "CI tooling",
+      "schedule": [
+        "* 0-5 * * 1"
+      ]
+    },
+    {
+      "description": "Batch non-major GitHub Actions and workflow image updates weekly; majors stay separate manual PRs",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "digest",
+        "pinDigest",
+        "patch",
+        "minor"
+      ],
+      "groupName": "CI tooling",
+      "schedule": [
+        "* 0-5 * * 1"
+      ]
+    },
+    {
+      "description": "Digest pins keep the current release and have no release timestamp, so skip the release age wait",
+      "matchUpdateTypes": [
+        "pinDigest"
+      ],
+      "minimumReleaseAge": "0 days"
     }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track the govulncheck release run by CI",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/build\\.yml$/"
+      ],
+      "matchStrings": [
+        "GOVULNCHECK_VERSION: (?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "golang.org/x/vuln",
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the Renovate release that validates this config in CI",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/renovate-config\\.yml$/"
+      ],
+      "matchStrings": [
+        "RENOVATE_VERSION: (?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "renovate",
+      "datasourceTemplate": "npm"
+    }
+  ]
 }
