@@ -1,43 +1,29 @@
 # Build stage
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS builder
 
-# Set environment variables
-ENV CGO_ENABLED=0
-ENV GOOS=linux
-ENV GOARCH=amd64
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
 
-# Set work directory
 WORKDIR /app
 
-# Copy go mod files
 COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
 
-# Download dependencies
-RUN go mod download
-
-# Copy source code
 COPY . .
 
-# Build the application
-RUN go build -ldflags="-w -s" -o svm ./cmd/svm/main.go
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-w -s" -o /app/svm ./cmd/svm
 
 # Runtime stage
-FROM alpine:latest
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
-# Install ca-certificates for HTTPS requests
-RUN apk --no-cache add ca-certificates
+COPY --from=builder /app/svm /usr/local/bin/svm
 
-# Set work directory
-WORKDIR /root/
-
-# Copy the binary from builder stage
-COPY --from=builder /app/svm .
-
-# Expose the port
 EXPOSE 8000
 
-# Set environment variable for port
 ENV PORT=8000
 
-# Start the application
-CMD ["./svm"]
+ENTRYPOINT ["/usr/local/bin/svm"]

@@ -1,0 +1,5 @@
+.git
+.github
+Makefile
+README.md
+*_test.go
